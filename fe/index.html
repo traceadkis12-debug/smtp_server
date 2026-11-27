@@ -67,18 +67,6 @@
   .modal .head b{flex:1;font-size:14px}
   .modal iframe{flex:1;border:0;width:100%;min-height:460px;background:#fff}
   footer{font-size:12px;color:var(--muted);text-align:center;margin-top:26px}
-
-  .wake{position:fixed;inset:0;background:#0b1420d9;backdrop-filter:blur(2px);
-    display:none;place-items:center;padding:18px;z-index:20;text-align:center}
-  .wake.open{display:grid}
-  .wake .box{background:#fff;border-radius:12px;padding:26px 24px;width:min(340px,100%);
-    box-shadow:0 18px 50px #0b142055}
-  .wake .box b{display:block;font-size:15px;margin-bottom:6px}
-  .wake .box p{margin:0;font-size:13px;color:var(--muted)}
-  .spinner{width:38px;height:38px;margin:0 auto 16px;border-radius:50%;
-    border:3px solid #d8e3ef;border-top-color:var(--blue);animation:spin .85s linear infinite}
-  @keyframes spin{to{transform:rotate(360deg)}}
-  @media (prefers-reduced-motion:reduce){.spinner{animation-duration:2.2s}}
 </style>
 </head>
 <body>
@@ -121,15 +109,15 @@
     <div class="row">
       <div>
         <label for="server">Server address</label>
-        <input id="server" placeholder="https://smtp-server-ttpq.onrender.com">
+        <input id="server" placeholder="https://notice.ghaii.com">
       </div>
       <div>
         <label for="key">Access key</label>
-        <input id="key" type="password" placeholder="paste from Render env">
+        <input id="key" type="password" placeholder="from API_KEY in run.cmd">
       </div>
     </div>
     <div class="actions"><button id="saveSettings" class="ghost">Save</button></div>
-    <p class="hint">Leave the address blank to use the default server.</p>
+    <p class="hint">Defaults to notice.ghaii.com with the key already filled. Clear both to reset.</p>
   </div>
 </div>
 
@@ -150,44 +138,20 @@
   </div>
 </div>
 
-<div class="wake" id="wake" role="status" aria-live="polite">
-  <div class="box">
-    <div class="spinner"></div>
-    <b>Waking up backend</b>
-    <p>The server sleeps when idle. This can take up to a minute &mdash; hang tight.</p>
-  </div>
-</div>
-
 <script>
-const DEFAULT_SERVER = "https://smtp-server-ttpq.onrender.com";
+const DEFAULT_SERVER = "https://notice.ghaii.com";
+const DEFAULT_KEY = "BtBoDoJmVkKQa9Dh6j3A_jv2xNhC02b7fyx2HlZwlQE";
 
 const $ = id => document.getElementById(id);
 const store = {
   get server(){ return localStorage.getItem("srv") || DEFAULT_SERVER },
   set server(v){ v ? localStorage.setItem("srv", v) : localStorage.removeItem("srv") },
-  get key(){ return localStorage.getItem("key") || "" },
-  set key(v){ localStorage.setItem("key", v) },
+  get key(){ return localStorage.getItem("key") || DEFAULT_KEY },
+  set key(v){ v ? localStorage.setItem("key", v) : localStorage.removeItem("key") },
 };
 
 let parsed = { good: [], bad: [] };
 let jobId = null, timer = null, cfg = {};
-
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-/* ---- wake overlay, ref-counted so overlapping requests don't flicker ---- */
-let wakeCount = 0, wakeTimer = null;
-function beginWake(delay = 1200){
-  if (wakeCount++ === 0) {
-    clearTimeout(wakeTimer);
-    wakeTimer = setTimeout(() => $("wake").classList.add("open"), delay);
-  }
-}
-function endWake(){
-  if (wakeCount > 0 && --wakeCount === 0) {
-    clearTimeout(wakeTimer);
-    $("wake").classList.remove("open");
-  }
-}
 
 function banner(text, kind){
   $("banner").innerHTML = text ? `<div class="note ${kind}">${text}</div>` : "";
@@ -216,59 +180,35 @@ function renderCounts(){
 async function api(path, opts = {}){
   const base = store.server.replace(/\/$/, "");
   if (!base) throw new Error("Set the server address first (Server settings).");
-  beginWake(2000);
-  try {
-    const res = await fetch(base + path, {
-      ...opts,
-      headers: { "Content-Type": "application/json", "X-Api-Key": store.key, ...(opts.headers || {}) },
-    });
-    const text = await res.text();
-    let data = {};
-    try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text.slice(0, 200) }; }
-    if (!res.ok) throw new Error(data.error || `server said ${res.status}`);
-    return data;
-  } finally {
-    endWake();
-  }
-}
-
-/* config fetch with cold-start retries: 5xx / 429 / network errors are retried */
-async function fetchConfig(){
-  const base = store.server.replace(/\/$/, "");
-  const waits = [0, 2000, 4000, 6000, 8000, 10000, 10000];
-  let last = new Error("server did not respond");
-  for (const wait of waits){
-    if (wait) await sleep(wait);
-    try {
-      const res = await fetch(base + "/api/config", { headers: { "X-Api-Key": store.key } });
-      if (res.ok) return await res.json();
-      last = new Error(`server said ${res.status}`);
-      if (res.status < 500 && res.status !== 429) throw last;
-    } catch (err){
-      last = err;
-    }
-  }
-  throw last;
+  const res = await fetch(base + path, {
+    ...opts,
+    headers: { "Content-Type": "application/json", "X-Api-Key": store.key, ...(opts.headers || {}) },
+  });
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text.slice(0, 200) }; }
+  if (!res.ok) throw new Error(data.error || `server said ${res.status}`);
+  return data;
 }
 
 async function loadConfig(){
   const base = store.server.replace(/\/$/, "");
-  if (!base) { banner("Open <b>Server settings</b> and paste your Render address to begin.", "info"); return; }
+  if (!base) { banner("Open <b>Server settings</b> and paste the server address to begin.", "info"); return; }
   $("stats").innerHTML = "&mdash;";
-  beginWake(1200);
   try {
-    cfg = await fetchConfig();
+    const res = await fetch(base + "/api/config", { headers: { "X-Api-Key": store.key } });
+    if (!res.ok) throw new Error(`server said ${res.status}`);
+    cfg = await res.json();
     $("stats").innerHTML = `<b>${cfg.sent_today}</b> sent today`;
     if (cfg.gap) $("gap").value = String([30,60,90,120].includes(cfg.gap) ? cfg.gap : 60);
     if (!cfg.postal_set) banner("The postal address is not set on the server &mdash; the footer will look unfinished.", "err");
+    else if (!cfg.tracking) banner("PUBLIC_BASE is not set on the server &mdash; click tracking is off.", "err");
     else banner("");
     renderCounts();
   } catch (err){
-    banner(`${err.message} &mdash; the backend may still be starting. <button class="ghost" id="retry">Retry</button>`, "err");
+    banner(`${err.message} &mdash; is the service running? <button class="ghost" id="retry">Retry</button>`, "err");
     const retry = $("retry");
     if (retry) retry.onclick = loadConfig;
-  } finally {
-    endWake();
   }
 }
 
@@ -279,6 +219,7 @@ $("saveSettings").onclick = () => {
   store.server = $("server").value.trim();
   store.key = $("key").value.trim();
   $("server").value = store.server;
+  $("key").value = store.key;
   $("settings").classList.remove("open");
   loadConfig();
 };
