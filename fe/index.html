@@ -332,16 +332,21 @@ async function poll(){
   try { data = await api(`/api/jobs/${jobId}`); }
   catch (err){ banner(err.message, "err"); return; }
 
+  const elapsed = data.created
+    ? Math.max(0, Math.round(Date.now() / 1000 - Date.parse(data.created + "Z")))
+    : 0;
+
   $("bar").style.width = `${Math.round(data.done / data.total * 100)}%`;
   $("progressCounts").innerHTML =
     `<span class="ok">${data.ok} sent</span>` +
     (data.failed ? ` <span class="bad">${data.failed} failed</span>` : "") +
-    ` <span>${data.done} of ${data.total}</span>`;
+    ` <span>${data.done} of ${data.total} &middot; ${elapsed}s</span>`;
+
+  if (data.state === "running" && data.message) banner(data.message, "info");
 
   const secs = data.next_at ? Math.max(0, Math.ceil(data.next_at - Date.now() / 1000)) : 0;
   $("list").innerHTML = data.items.map((it, i) => {
-    let extra = "";
-    if (it.status === "waiting" && i === data.done && secs > 0) extra = ` &middot; next in ${secs}s`;
+    const extra = (i === data.done && secs > 0) ? ` &middot; next in ${secs}s` : "";
     return `<div class="item"><span class="addr">${it.email}</span>${pill(it.status)}<span class="hint">${extra}</span></div>`;
   }).join("");
 
