@@ -452,8 +452,10 @@ def worker(job: dict) -> None:
     stop = threading.Event()
     threading.Thread(target=keepalive, args=(stop,), daemon=True).start()
     server = None
+    job["message"] = "Connecting to the mail server..."
     try:
         server = connect(ctx)
+        job["message"] = ""
     except Exception as exc:
         job["state"] = "error"
         job["message"] = f"Could not log in to SMTP: {exc}"
@@ -467,6 +469,10 @@ def worker(job: dict) -> None:
         for index, item in enumerate(job["items"]):
             if job["cancel"]:
                 break
+
+            item["status"] = "sending"
+            job["current"] = item["email"]
+
             if index > 0:
                 job["next_at"] = time.time() + job["gap"] + job["gap"] * JITTER * (random.random() - 0.5)
                 while time.time() < job["next_at"]:
@@ -476,8 +482,6 @@ def worker(job: dict) -> None:
                 if job["cancel"]:
                     break
 
-            item["status"] = "sending"
-            job["current"] = item["email"]
             ref = item["ref"]
             msg, subject, _ = build(item["email"], ref)
             item["subject"] = subject
@@ -693,6 +697,7 @@ def job_status(job_id):
         "gap": job["gap"],
         "next_at": job["next_at"],
         "current": job["current"],
+        "created": job["created"],
         "message": job["message"],
         "items": job["items"],
     })
