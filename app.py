@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Web wrapper around the notice sender. Flask API + background job runner.
 
-Pacing, logging, dedupe and the letter itself all live here. The browser only
-pastes addresses and polls for status. GAP is enforced server-side.
+Pacing, logging and the letter itself all live here. The browser only pastes
+addresses and polls for status. GAP is enforced server-side.
+
+No daily cap, no batch ceiling and no "already sent" skip: every address in a
+submission is sent to, every time, including repeats of the same address.
 
   gunicorn -w 1 --threads 8 --timeout 120 -b 0.0.0.0:$PORT app:app
 
@@ -50,11 +53,9 @@ AMOUNT = os.getenv("CHARGE_AMOUNT", "$98.40")
 MAX_ATTEMPTS = int(os.getenv("SMTP_MAX_ATTEMPTS", "4"))
 MAX_BYTES = 24 * 1024 * 1024
 DEFAULT_GAP = int(os.getenv("SEND_GAP", "60"))
-DAILY_CAP = int(os.getenv("DAILY_CAP", "0"))
 JITTER = 0.35
 MIN_WAIT = 5
 API_KEY = os.getenv("API_KEY", "")
-MAX_BATCH = int(os.getenv("MAX_BATCH", "500"))
 DEDUPE_WINDOW = int(os.getenv("CLICK_DEDUPE", "300"))
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "."))
@@ -422,8 +423,8 @@ def write_click(ref: str, email: str, order: str, dom: str, kind: str, ip: str, 
 
 
 def clean_emails(raw: list) -> tuple[list[str], list[str]]:
+    """Validate only. Duplicates are kept so an address can be sent to repeatedly."""
     good, bad = [], []
-    seen = set()
     for item in raw:
         addr = str(item).strip().lower().strip(",;:<>\"'")
         if not addr:
@@ -431,9 +432,6 @@ def clean_emails(raw: list) -> tuple[list[str], list[str]]:
         if not EMAIL_RE.match(addr):
             bad.append(addr)
             continue
-        if addr in seen:
-            continue
-        seen.add(addr)
         good.append(addr)
     return good, bad
 
@@ -587,7 +585,6 @@ def root():
         "from": USER,
         "brand": BRAND,
         "sent_today": sent_today(),
-        "daily_cap": DAILY_CAP,
         "busy": RUNNING["job"] is not None,
         "data_dir": str(DATA_DIR.resolve()),
         "tracking": bool(PUBLIC_BASE),
@@ -597,19 +594,15 @@ def root():
 
 @app.get("/api/config")
 def config():
-    today = sent_today()
     return jsonify({
         "brand": BRAND,
         "amount": AMOUNT,
         "from": USER,
         "postal_set": bool(POSTAL),
         "gap": DEFAULT_GAP,
-        "daily_cap": DAILY_CAP,
-        "sent_today": today,
-        "remaining": max(0, DAILY_CAP - today) if DAILY_CAP else None,
+        "sent_today": sent_today(),
         "key_required": bool(API_KEY),
         "busy": RUNNING["job"] is not None,
-        "max_batch": MAX_BATCH,
         "tracking": bool(PUBLIC_BASE),
         "telegram": bool(TG_TOKEN and TG_CHAT),
     })
@@ -648,24 +641,13 @@ def create_job():
 
     body = request.get_json(silent=True) or {}
     good, bad = clean_emails(body.get("emails") or [])
-    force = bool(body.get("force"))
     gap = max(MIN_WAIT, min(int(body.get("gap") or DEFAULT_GAP), 600))
 
     if not good:
         return jsonify({"error": "no valid addresses"}), 400
 
-    sent = load_sent()
-    queue = good if force else [a for a in good if a not in sent]
-    if not queue:
-        return jsonify({"error": "every address has already been sent to"}), 400
-    if len(queue) > MAX_BATCH:
-        queue = queue[:MAX_BATCH]
-
-    if DAILY_CAP:
-        room = DAILY_CAP - sent_today()
-        if room <= 0:
-            return jsonify({"error": f"daily cap of {DAILY_CAP} already reached"}), 429
-        queue = queue[:room]
+    # no cap, no batch ceiling, no already-sent filter - every entry is queued
+    queue = good
 
     floor = ref_floor()
     job_id = uuid.uuid4().hex[:12]
