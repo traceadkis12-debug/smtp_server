@@ -68,7 +68,6 @@
   .modal iframe{flex:1;border:0;width:100%;min-height:460px;background:#fff}
   footer{font-size:12px;color:var(--muted);text-align:center;margin-top:26px}
 
-  /* wake-up overlay */
   .wake{position:fixed;inset:0;background:#0b1420d9;backdrop-filter:blur(2px);
     display:none;place-items:center;padding:18px;z-index:20;text-align:center}
   .wake.open{display:grid}
@@ -97,7 +96,7 @@
   <label for="emails">Paste email addresses</label>
   <textarea id="emails" placeholder="one per line, or separated by commas / spaces"></textarea>
   <div class="counts" id="counts"></div>
-  <p class="hint">Duplicates and anything already sent are removed automatically.</p>
+  <p class="hint">Nothing is skipped. Paste an address twice and it is sent twice.</p>
 </div>
 
 <div class="card">
@@ -109,13 +108,6 @@
         <option value="60" selected>60 (recommended)</option>
         <option value="90">90</option>
         <option value="120">120</option>
-      </select>
-    </div>
-    <div>
-      <label>Already-sent addresses</label>
-      <select id="force">
-        <option value="0" selected>Skip them</option>
-        <option value="1">Send again anyway</option>
       </select>
     </div>
   </div>
@@ -201,13 +193,13 @@ function banner(text, kind){
   $("banner").innerHTML = text ? `<div class="note ${kind}">${text}</div>` : "";
 }
 
+/* duplicates are deliberately kept */
 function parse(text){
   const found = text.split(/[\s,;<>"'()]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
-  const good = [], bad = [], seen = new Set();
+  const good = [], bad = [];
   for (const a of found){
     if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(a)) { bad.push(a); continue; }
-    if (seen.has(a)) continue;
-    seen.add(a); good.push(a);
+    good.push(a);
   }
   parsed = { good, bad };
   renderCounts();
@@ -217,10 +209,8 @@ function renderCounts(){
   const g = parsed.good.length, b = parsed.bad.length;
   const parts = [`<span class="ok">${g} address${g === 1 ? "" : "es"} ready</span>`];
   if (b) parts.push(`<span class="bad">${b} not an email</span>`);
-  if (cfg.remaining !== null && cfg.remaining !== undefined)
-    parts.push(`<span class="warn">${cfg.remaining} left under today's cap</span>`);
   $("counts").innerHTML = parts.join("");
-  $("start").disabled = !g || !!jobId || (cfg.remaining !== null && cfg.remaining === 0);
+  $("start").disabled = !g || !!jobId;
 }
 
 async function api(path, opts = {}){
@@ -268,11 +258,9 @@ async function loadConfig(){
   beginWake(1200);
   try {
     cfg = await fetchConfig();
-    const rem = cfg.remaining === null ? "no cap" : `${cfg.remaining} left today`;
-    $("stats").innerHTML = `<b>${cfg.sent_today}</b> sent today<br>${rem}`;
+    $("stats").innerHTML = `<b>${cfg.sent_today}</b> sent today`;
     if (cfg.gap) $("gap").value = String([30,60,90,120].includes(cfg.gap) ? cfg.gap : 60);
     if (!cfg.postal_set) banner("The postal address is not set on the server &mdash; the footer will look unfinished.", "err");
-    else if (cfg.remaining === 0) banner("Today's cap is used up. Raise DAILY_CAP on Render to send more.", "err");
     else banner("");
     renderCounts();
   } catch (err){
@@ -309,12 +297,11 @@ $("closeModal").onclick = () => $("modal").classList.remove("open");
 $("start").onclick = async () => {
   if (!parsed.good.length) return;
   const gap = Number($("gap").value);
-  const force = $("force").value === "1";
   $("start").disabled = true;
   try {
     const data = await api("/api/jobs", {
       method: "POST",
-      body: JSON.stringify({ emails: parsed.good, gap, force }),
+      body: JSON.stringify({ emails: parsed.good, gap }),
     });
     jobId = data.id;
     $("jobCard").style.display = "block";
