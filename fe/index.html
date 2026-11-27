@@ -42,6 +42,9 @@
   button.danger{background:var(--red)}
   .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
   .hint{font-size:13px;color:var(--muted);margin:6px 0 0}
+  .check{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;
+    color:var(--ink);text-transform:none;letter-spacing:0;font-weight:400}
+  .check input{width:auto;margin:0}
   .bar{height:6px;background:#e6ecf3;border-radius:99px;overflow:hidden;margin:12px 0 14px}
   .bar>i{display:block;height:100%;background:var(--blue);width:0;transition:width .4s}
   .list{border:1px solid var(--line);border-radius:8px;overflow:hidden;max-height:420px;overflow-y:auto}
@@ -84,7 +87,7 @@
   <label for="emails">Paste email addresses</label>
   <textarea id="emails" placeholder="one per line, or separated by commas / spaces"></textarea>
   <div class="counts" id="counts"></div>
-  <p class="hint">Nothing is skipped. Paste an address twice and it is sent twice.</p>
+  <p class="hint">Addresses already sent to are skipped automatically. Duplicates in the same paste collapse to one.</p>
 </div>
 
 <div class="card">
@@ -99,6 +102,7 @@
       </select>
     </div>
   </div>
+  <label class="check"><input type="checkbox" id="resend"> Re-send to addresses already mailed</label>
   <div class="actions">
     <button id="start">Start sending</button>
     <button id="previewBtn" class="ghost">Preview the letter</button>
@@ -157,7 +161,6 @@ function banner(text, kind){
   $("banner").innerHTML = text ? `<div class="note ${kind}">${text}</div>` : "";
 }
 
-/* duplicates are deliberately kept */
 function parse(text){
   const found = text.split(/[\s,;<>"'()]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
   const good = [], bad = [];
@@ -199,7 +202,7 @@ async function loadConfig(){
     const res = await fetch(base + "/api/config", { headers: { "X-Api-Key": store.key } });
     if (!res.ok) throw new Error(`server said ${res.status}`);
     cfg = await res.json();
-    $("stats").innerHTML = `<b>${cfg.sent_today}</b> sent today`;
+    $("stats").innerHTML = `<b>${cfg.sent_today}</b> sent today &middot; ${cfg.sent_total} total`;
     if (cfg.gap) $("gap").value = String([30,60,90,120].includes(cfg.gap) ? cfg.gap : 60);
     if (!cfg.postal_set) banner("The postal address is not set on the server &mdash; the footer will look unfinished.", "err");
     else if (!cfg.tracking) banner("PUBLIC_BASE is not set on the server &mdash; click tracking is off.", "err");
@@ -238,16 +241,22 @@ $("closeModal").onclick = () => $("modal").classList.remove("open");
 $("start").onclick = async () => {
   if (!parsed.good.length) return;
   const gap = Number($("gap").value);
+  const resend = $("resend").checked;
   $("start").disabled = true;
   try {
     const data = await api("/api/jobs", {
       method: "POST",
-      body: JSON.stringify({ emails: parsed.good, gap }),
+      body: JSON.stringify({ emails: parsed.good, gap, resend }),
     });
     jobId = data.id;
     $("jobCard").style.display = "block";
     $("cancel").disabled = false;
-    banner(`Sending ${data.total} address${data.total === 1 ? "" : "es"}, ${data.gap}s apart.`, "info");
+    banner(
+      data.skipped
+        ? `Sending ${data.total}, skipped ${data.skipped} already sent, ${data.gap}s apart.`
+        : `Sending ${data.total} address${data.total === 1 ? "" : "es"}, ${data.gap}s apart.`,
+      "info"
+    );
     poll();
     timer = setInterval(poll, 1000);
   } catch (err){
@@ -281,6 +290,7 @@ async function poll(){
   $("progressCounts").innerHTML =
     `<span class="ok">${data.ok} sent</span>` +
     (data.failed ? ` <span class="bad">${data.failed} failed</span>` : "") +
+    (data.skipped ? ` <span class="warn">${data.skipped} skipped</span>` : "") +
     ` <span>${data.done} of ${data.total} &middot; ${elapsed}s</span>`;
 
   if (data.state === "running" && data.message) banner(data.message, "info");
