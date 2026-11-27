@@ -18,6 +18,7 @@ import smtplib
 import ssl
 import threading
 import time
+import urllib.request
 import uuid
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -51,7 +52,14 @@ API_KEY = os.getenv("API_KEY", "")
 MAX_BATCH = int(os.getenv("MAX_BATCH", "500"))
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "."))
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _probe = DATA_DIR / ".w"
+    _probe.write_text("x")
+    _probe.unlink()
+except OSError:
+    print(f"DATA_DIR {DATA_DIR} not writable, using working directory")
+    DATA_DIR = Path(".")
 LOG = DATA_DIR / "sent_cloud84.log"
 
 SENT_STATUSES = {"ok", "ok-retry"}
@@ -69,7 +77,7 @@ HEADLINES = (
     "A payment is about to be charged",
     "{amount} is about to be charged",
     "Your payment is about to go through",
-    "Cancel before the charge goes through",
+    "Cancel before this charge goes through",
 )
 
 SUBLINES = (
@@ -383,8 +391,22 @@ def clean_emails(raw: list) -> tuple[list[str], list[str]]:
     return good, bad
 
 
+def keepalive(stop: threading.Event) -> None:
+    """Self-ping while a batch runs so the instance doesn't sleep on idle."""
+    base = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+    if not base:
+        return
+    while not stop.wait(120):
+        try:
+            urllib.request.urlopen(base + "/", timeout=10).read()
+        except Exception:
+            pass
+
+
 def worker(job: dict) -> None:
     ctx = ssl.create_default_context()
+    stop = threading.Event()
+    threading.Thread(target=keepalive, args=(stop,), daemon=True).start()
     server = None
     try:
         server = connect(ctx)
@@ -393,6 +415,7 @@ def worker(job: dict) -> None:
         job["message"] = f"Could not log in to SMTP: {exc}"
         job["finished"] = datetime.now().isoformat(timespec="seconds")
         RUNNING["job"] = None
+        stop.set()
         return
 
     try:
@@ -418,6 +441,7 @@ def worker(job: dict) -> None:
                 item["status"] = "failed"
                 item["detail"] = "too large"
                 job["failed"] += 1
+                job["done"] += 1
                 write_log(ref, item["email"], subject, "oversized")
                 continue
 
@@ -436,6 +460,7 @@ def worker(job: dict) -> None:
                 job["message"] = "Login rejected partway through - stopped."
                 break
     finally:
+        stop.set()
         if server:
             try:
                 server.quit()
@@ -478,6 +503,7 @@ def root():
         "sent_today": sent_today(),
         "daily_cap": DAILY_CAP,
         "busy": RUNNING["job"] is not None,
+        "data_dir": str(DATA_DIR.resolve()),
     })
 
 
